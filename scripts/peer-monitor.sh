@@ -19,7 +19,7 @@ HIST="$STATE_DIR/history.csv"
 STATE="$STATE_DIR/state.env"
 IPLOG="$STATE_DIR/ipv4.log"
 LAST4="$STATE_DIR/last_warp4"
-HIST_HEADER="ts,peer_ok,peer_ms,warp_ok,awg_ok,disk,peers,total,warp4"
+HIST_HEADER="ts,peer_ok,peer_ms,warp_ok,awg_ok,disk,peers,total,warp4,cpu,rx_bytes,tx_bytes"
 
 [ -f "$STATE" ] && . "$STATE"
 
@@ -101,11 +101,16 @@ diagnose_peer() {
     printf '%s' "$diag" | tr '\n' ' '
 }
 
-# --- history file + schema migration (older files had 6 columns) -------------
+# --- history file + schema migration ------------------------------------------
 if [ ! -f "$HIST" ]; then
     echo "$HIST_HEADER" > "$HIST"
 elif [ "$(head -1 "$HIST")" != "$HIST_HEADER" ]; then
-    awk -v h="$HIST_HEADER" 'NR==1 {print h; next} {print $0 ",0,0,-"}' "$HIST" > "$HIST.tmp" \
+    awk -v h="$HIST_HEADER" '
+        NR == 1 { print h; next }
+        NF >= 12 { print; next }
+        NF == 9 { print $0 ",0,0,0"; next }
+        { print $0 ",0,0,-,0,0,0" }
+    ' "$HIST" > "$HIST.tmp" \
         && mv "$HIST.tmp" "$HIST"
 fi
 
@@ -175,7 +180,18 @@ if [ -n "$awg_name" ]; then
     fi
 fi
 
-echo "${now},${peer_ok},${peer_ms},${warp_ok},${awg_ok},${disk},${peers},${peers_total},${warp4}" >> "$HIST"
+# Approximate CPU pressure as one-minute load relative to the CPU count.
+cpu=$(awk -v l="$(awk '{print $1}' /proc/loadavg)" -v n="$(nproc)" \
+    'BEGIN { if (n < 1) n=1; p=(l/n)*100; if (p>100) p=100; printf "%d", p }')
+[ -z "$cpu" ] && cpu=0
+read -r rx_bytes tx_bytes <<< "$(awk '
+    $1 != "lo:" { gsub(":", "", $1); rx += $2; tx += $10 }
+    END { printf "%d %d", rx+0, tx+0 }
+' /proc/net/dev)"
+rx_bytes=${rx_bytes:-0}
+tx_bytes=${tx_bytes:-0}
+
+echo "${now},${peer_ok},${peer_ms},${warp_ok},${awg_ok},${disk},${peers},${peers_total},${warp4},${cpu},${rx_bytes},${tx_bytes}" >> "$HIST"
 
 # --- peer alert --------------------------------------------------------------
 if [ -n "$PEER_IP" ] && [ "$peer_ok" -eq 0 ]; then

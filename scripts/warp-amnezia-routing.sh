@@ -121,7 +121,7 @@ add_rule() {  # add_rule <table> <chain> <args...>
 
 managed_mark_rules() {
     iptables -t mangle -S 2>/dev/null | grep -E \
-        '^-A (PREROUTING -m conntrack --ctstate DNAT|PREROUTING -i amn0 -p udp -m udp --sport [0-9]+|OUTPUT -p tcp -m tcp --sport (22|80|443)|OUTPUT -p udp -m udp --sport 443|OUTPUT -p icmp -m icmp --icmp-type 0) -j MARK '
+        '^-A (PREROUTING -m conntrack --ctstate DNAT|PREROUTING -i amn0 -p udp -m udp --sport [0-9]+|OUTPUT -p tcp -m tcp --sport (22|80|443|4022)|OUTPUT -p udp -m udp --sport 443|OUTPUT -p icmp -m icmp --icmp-type 0) -j MARK '
 }
 
 # A rule with an old mark (e.g. 0x1) would match after the new one and overwrite
@@ -142,6 +142,7 @@ add_rule mangle PREROUTING -m conntrack --ctstate DNAT -j MARK --set-mark "$BYPA
 
 # 3. Host SSH / web replies must leave directly
 add_rule mangle OUTPUT -p tcp --sport 22 -j MARK --set-mark "$BYPASS_MARK"
+add_rule mangle OUTPUT -p tcp --sport 4022 -j MARK --set-mark "$BYPASS_MARK"
 add_rule mangle OUTPUT -p tcp --sport 80 -j MARK --set-mark "$BYPASS_MARK"
 add_rule mangle OUTPUT -p tcp --sport 443 -j MARK --set-mark "$BYPASS_MARK"
 add_rule mangle OUTPUT -p udp --sport 443 -j MARK --set-mark "$BYPASS_MARK"
@@ -170,8 +171,12 @@ NFT_TABLE="inet cloudflare-warp"
 if nft list chain $NFT_TABLE input >/dev/null 2>&1; then
     nft list chain $NFT_TABLE input  | grep -q 'tcp dport 22 accept' || \
         nft insert rule $NFT_TABLE input tcp dport 22 accept
+    nft list chain $NFT_TABLE input  | grep -q 'tcp dport 4022 accept' || \
+        nft insert rule $NFT_TABLE input tcp dport 4022 accept
     nft list chain $NFT_TABLE output | grep -q 'tcp sport 22 accept' || \
         nft insert rule $NFT_TABLE output tcp sport 22 accept
+    nft list chain $NFT_TABLE output | grep -q 'tcp sport 4022 accept' || \
+        nft insert rule $NFT_TABLE output tcp sport 4022 accept
     nft list chain $NFT_TABLE output | grep -q 'ip protocol icmp accept' || \
         nft insert rule $NFT_TABLE output ip protocol icmp accept
 fi

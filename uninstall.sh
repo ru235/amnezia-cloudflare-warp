@@ -82,6 +82,7 @@ flush_routing() {
     run iptables -t mangle -D PREROUTING -i "$AWG_IFACE" -p udp --sport "$AWG_PORT" -j MARK --set-mark "$BYPASS_MARK"
     run iptables -t mangle -D PREROUTING -m conntrack --ctstate DNAT -j MARK --set-mark "$BYPASS_MARK"
     run iptables -t mangle -D OUTPUT -p tcp --sport 22 -j MARK --set-mark "$BYPASS_MARK"
+    run iptables -t mangle -D OUTPUT -p tcp --sport 4022 -j MARK --set-mark "$BYPASS_MARK"
     run iptables -t mangle -D OUTPUT -p tcp --sport 80 -j MARK --set-mark "$BYPASS_MARK"
     run iptables -t mangle -D OUTPUT -p tcp --sport 443 -j MARK --set-mark "$BYPASS_MARK"
     run iptables -t mangle -D OUTPUT -p udp --sport 443 -j MARK --set-mark "$BYPASS_MARK"

@@ -46,7 +46,9 @@ ip route get 1.1.1.1 mark 0x100cf
 
 # разрешить SSH/ICMP в nftables WARP
 nft insert rule inet cloudflare-warp input  tcp dport 22 accept
+nft insert rule inet cloudflare-warp input  tcp dport 4022 accept
 nft insert rule inet cloudflare-warp output tcp sport 22 accept
+nft insert rule inet cloudflare-warp output tcp sport 4022 accept
 nft insert rule inet cloudflare-warp output ip protocol icmp accept
 
 # переприменить всё

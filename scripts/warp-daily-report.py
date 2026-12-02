@@ -175,6 +175,35 @@ def ipv4_changes():
     return counts
 
 
+def system_metrics():
+    cpu = sh("awk -v l=\"$(awk '{print $1}' /proc/loadavg)\" -v n=\"$(nproc)\" "
+             "'BEGIN { if (n<1) n=1; p=(l/n)*100; if (p>100) p=100; printf \"%d\", p }'") or "0"
+    net = sh("awk '$1 != \"lo:\" {gsub(\":\", \"\", $1); rx += $2; tx += $10} "
+             "END {printf \"%d %d\", rx+0, tx+0}' /proc/net/dev")
+    try:
+        cpu = int(cpu)
+    except ValueError:
+        cpu = 0
+    try:
+        rx, tx = (int(x) for x in net.split())
+    except (ValueError, TypeError):
+        rx, tx = 0, 0
+    return cpu, rx, tx
+
+
+def format_bytes(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    units = ("Б", "КБ", "МБ", "ГБ", "ТБ")
+    idx = 0
+    while value >= 1024 and idx < len(units) - 1:
+        value /= 1024
+        idx += 1
+    return f"{value:.0f} {units[idx]}" if idx == 0 else f"{value:.1f} {units[idx]}"
+
+
 def local_status(cfg):
     warp_ok = "Connected" in sh("warp-cli --accept-tos status")
     containers = sh("docker ps --format '{{.Names}}'")
@@ -187,6 +216,7 @@ def local_status(cfg):
     disk = sh("df --output=pcent / | tail -1 | tr -dc '0-9'") or "0"
     peers, peers_total, last_hs, last_peer = awg_peers()
     chg = ipv4_changes()
+    cpu, rx_bytes, tx_bytes = system_metrics()
     return {
         "name": cfg.get("SELF_NAME", "Server"),
         "ip": cfg.get("SELF_IP", ""),
@@ -204,6 +234,9 @@ def local_status(cfg):
         "chg": chg["day"],
         "chg7": chg["week"],
         "chg_all": chg["all"],
+        "cpu": cpu,
+        "rx_bytes": rx_bytes,
+        "tx_bytes": tx_bytes,
     }
 
 
@@ -213,6 +246,8 @@ echo "W4=$(curl -4 -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | aw
 echo "W6=$(curl -6 -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}')"
 echo "AWG=$(docker ps --format '{{.Names}}' | grep '^amnezia-awg' | tr '\n' ' ')"
 echo "DISK=$(df --output=pcent / | tail -1 | tr -dc '0-9')"
+echo "CPU=$(awk -v l=\"$(awk '{print \$1}' /proc/loadavg)\" -v n=\"$(nproc)\" 'BEGIN { if (n<1) n=1; p=(l/n)*100; if (p>100) p=100; printf \"%d\", p }')"
+echo "NET=$(awk '$1 != \"lo:\" {gsub(\":\", \"\", \$1); rx += \$2; tx += \$10} END {printf \"%d %d\", rx+0, tx+0}' /proc/net/dev)"
 echo "UP=$(cut -d' ' -f1 /proc/uptime)"
 C=$(docker ps --format '{{.Names}}' | grep '^amnezia-awg' | head -1)
 D=$(docker exec "$C" awg show all dump 2>/dev/null)
@@ -245,6 +280,9 @@ def peer_status(cfg):
         "chg": 0,
         "chg7": 0,
         "chg_all": 0,
+        "cpu": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
         "ssh": False,
     }
     if not data["online"]:
@@ -270,6 +308,12 @@ def peer_status(cfg):
             data["amnezia"] = v or "не запущена"
         elif k == "DISK":
             data["disk"] = int(v or 0)
+        elif k == "CPU":
+            data["cpu"] = int(v or 0)
+        elif k == "NET":
+            parts = v.split()
+            if len(parts) == 2:
+                data["rx_bytes"], data["tx_bytes"] = (int(x or 0) for x in parts)
         elif k == "UP":
             data["uptime"] = human_uptime(v or 0)
         elif k == "ONL":
@@ -303,6 +347,9 @@ def read_history():
                         "peers": int(row.get("peers") or 0),
                         "total": int(row.get("total") or 0),
                         "warp4": (row.get("warp4") or "").strip(),
+                        "cpu": int(row.get("cpu") or 0),
+                        "rx_bytes": int(row.get("rx_bytes") or 0),
+                        "tx_bytes": int(row.get("tx_bytes") or 0),
                     })
                 except Exception:
                     continue
@@ -335,16 +382,16 @@ def card(fig, x, y, w, h, title, subtitle, ok, lines, availability):
                                 transform=ax.transAxes))
     color = GREEN if ok else RED
     ax.plot(0.065, 0.86, "o", color=color, markersize=11, transform=ax.transAxes)
-    ax.text(0.10, 0.855, title, color=WHITE, fontsize=15, fontweight="bold",
+    ax.text(0.10, 0.855, title, color=WHITE, fontsize=18, fontweight="bold",
             va="center", transform=ax.transAxes)
-    ax.text(0.10, 0.755, subtitle, color=MUTED, fontsize=9.5,
+    ax.text(0.10, 0.755, subtitle, color=MUTED, fontsize=10,
             va="center", transform=ax.transAxes)
     ax.plot([0.06, 0.94], [0.69, 0.69], color=EDGE, lw=1, transform=ax.transAxes)
     ypos = 0.585
     step = 0.43 / max(1, len(lines) - 1)
     for label, value, vcolor in lines:
-        ax.text(0.06, ypos, label, color=MUTED, fontsize=10.5, va="center", transform=ax.transAxes)
-        ax.text(0.30, ypos, value, color=vcolor, fontsize=11, va="center",
+        ax.text(0.06, ypos, label, color=MUTED, fontsize=11.5, va="center", transform=ax.transAxes)
+        ax.text(0.30, ypos, value, color=vcolor, fontsize=15, va="center",
                 transform=ax.transAxes, fontweight="bold")
         ypos -= step
     ax.plot([0.06, 0.94], [0.045, 0.045], color=EDGE, lw=7,
@@ -379,15 +426,18 @@ def activity_label(st):
     return f"клиент {human_age(time.time() - st['last_hs'])}"
 
 
+def traffic_label(st):
+    return f"↓ {format_bytes(st.get('rx_bytes', 0))} · ↑ {format_bytes(st.get('tx_bytes', 0))}"
+
+
 def server_lines(st, color_missing):
     return [
         ("WARP", "Connected" if st["warp_ok"] else "Disconnected",
          GREEN if st["warp_ok"] else RED),
         ("IPv4", ipv4_label(st), WHITE),
-        ("Смены IPv4", changes_label(st), WHITE),
-        ("IPv6", st["warp6"][:26] + ("…" if len(st["warp6"]) > 26 else ""), WHITE),
         ("Онлайн", online_label(st), GREEN if st["peers"] else MUTED),
-        ("Amnezia", st["amnezia"], GREEN if "amnezia" in st["amnezia"] else color_missing),
+        ("CPU", f"{st.get('cpu', 0)}%", AMBER if st.get('cpu', 0) >= 70 else WHITE),
+        ("Трафик", traffic_label(st), WHITE),
         ("Диск", f"{st['disk']}%", RED if st["disk"] >= 90 else WHITE),
     ]
 
@@ -406,7 +456,7 @@ def build_dashboard(cfg, me, peer, history, state):
     peer_pct = (peer_up / peer_total * 100) if peer_total else 0
     me_pct = 100.0 if me["warp_ok"] and "amnezia" in me["amnezia"] else 0.0
 
-    me_sub = f"{me['ip']} · uptime {me['uptime']} · {activity_label(me)}"
+    me_sub = f"{me['ip']} · основной сервер"
     card(fig, 0.06, 0.690, 0.88, 0.230, me["name"], me_sub,
          True, server_lines(me, RED), me_pct)
 
@@ -421,83 +471,101 @@ def build_dashboard(cfg, me, peer, history, state):
                 ("Состояние", "недоступен", RED),
                 ("Простой", down_label, AMBER),
                 ("Порт 22", "нет ответа", RED),
-                ("Смены IPv4", "—", MUTED),
-                ("Онлайн", "—", MUTED),
-                ("Amnezia", "—", MUTED),
                 ("Диск", "—", MUTED),
             ]
-        peer_sub = peer["ip"] + (f" · uptime {peer['uptime']}" if peer["online"] and peer["uptime"] != "—" else "")
-        if peer["online"]:
-            peer_sub += f" · {activity_label(peer)}"
+        peer_sub = peer["ip"]
         card(fig, 0.06, 0.435, 0.88, 0.230, peer["name"], peer_sub,
              peer["online"], peer_lines, peer_pct)
 
-    # --- charts ---------------------------------------------------------------
+    # --- compact charts -------------------------------------------------------
     now_dt = datetime.now()
 
     def style(ax):
         ax.set_facecolor(CARD)
         for spine in ax.spines.values():
             spine.set_color(EDGE)
-        ax.tick_params(colors=MUTED, labelsize=9)
-        ax.grid(True, color=EDGE, linewidth=0.7, alpha=0.7)
+        ax.tick_params(colors=MUTED, labelsize=7, length=2)
+        ax.grid(axis="y", color=EDGE, linewidth=0.55, alpha=0.65)
         ax.set_axisbelow(True)
         ax.set_xlim(now_dt - timedelta(hours=24), now_dt)
-        ax.xaxis.set_major_locator(mdates.HourLocator(interval=6))
+        ax.xaxis.set_major_locator(mdates.HourLocator(interval=12))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
 
-    if peer is not None:
-        axu_pos = [0.085, 0.268, 0.83, 0.130]
-        lat_pos = [0.085, 0.070, 0.83, 0.150]
-    else:
-        axu_pos = [0.085, 0.090, 0.83, 0.300]
-        lat_pos = None
+    def peak_label(ax, times, values, color, suffix="", integer=False):
+        valid = [(t, v) for t, v in zip(times, values)
+                 if v is not None and v >= 0]
+        if not valid:
+            return
+        peak_time, peak = max(valid, key=lambda item: item[1])
+        label = f"пик {peak:.0f}{suffix}" if integer else f"пик {peak:.1f}{suffix}"
+        ax.scatter([peak_time], [peak], color=color, s=16, zorder=5)
+        ax.annotate(label, (peak_time, peak), xytext=(5, 5),
+                    textcoords="offset points", color=WHITE, fontsize=7)
 
-    axu = fig.add_axes(axu_pos)
-    style(axu)
-    if lat_pos:
-        axu.tick_params(labelbottom=False)
-    axu.yaxis.set_major_locator(MaxNLocator(integer=True))
-    axu.set_title("Amnezia · пользователи онлайн", color=WHITE, fontsize=12,
-                  loc="left", pad=8)
-    axu.set_ylabel("чел.", color=MUTED, fontsize=9)
-    if history:
-        times = [datetime.fromtimestamp(r["ts"]) for r in history]
-        onl = [r["peers"] for r in history]
-        axu.fill_between(times, 0, onl, color=CYAN, alpha=0.20, step="post", zorder=2)
-        axu.step(times, onl, color=CYAN, linewidth=1.8, where="post", zorder=3)
-        axu.set_ylim(0, max(2, max(onl) * 1.35))
-        axu.text(0.99, 0.92, f"сейчас {onl[-1]}", color=WHITE, fontsize=9,
-                 ha="right", va="top", transform=axu.transAxes)
-    else:
-        axu.set_ylim(0, 5)
-        axu.text(0.5, 0.45, "Данные появятся после первых проверок", color=MUTED,
-                 fontsize=10, ha="center", va="center", transform=axu.transAxes)
-
-    if lat_pos:
-        ax = fig.add_axes(lat_pos)
+    def chart(ax, title, values, color, ylabel="", integer=False, fill=False):
         style(ax)
-        peer_short = peer["name"].split(" / ")[0]
-        ax.set_title(f"Задержка до {peer_short} · 24 часа", color=WHITE, fontsize=12,
-                     loc="left", pad=8)
-        ax.set_ylabel("мс", color=MUTED, fontsize=9)
-        if history:
-            times = [datetime.fromtimestamp(r["ts"]) for r in history]
-            lat = [r["peer_ms"] if r["peer_ok"] else None for r in history]
-            ax.plot(times, lat, color=CYAN, linewidth=1.8, zorder=3)
-            ax.fill_between(times, 0, 1, where=[r["peer_ok"] == 0 for r in history],
-                            color=RED, alpha=0.22, transform=ax.get_xaxis_transform(), zorder=1)
-            valid = [x for x in lat if x is not None]
-            if valid:
-                ax.set_ylim(0, max(50, max(valid) * 1.25))
-            else:
-                ax.set_ylim(0, 100)
-                ax.text(0.5, 0.60, "Нет успешных проверок за 24 часа", color=MUTED,
-                        fontsize=10, ha="center", va="center", transform=ax.transAxes)
+        ax.set_title(title, color=WHITE, fontsize=9.5, loc="left", pad=5)
+        if ylabel:
+            ax.set_ylabel(ylabel, color=MUTED, fontsize=7)
+        if not history:
+            ax.text(0.5, 0.45, "нет данных", color=MUTED, fontsize=9,
+                    ha="center", va="center", transform=ax.transAxes)
+            return
+        times = [datetime.fromtimestamp(r["ts"]) for r in history]
+        valid = [v for v in values if v is not None]
+        top = max(valid) if valid else 1
+        ax.set_ylim(0, max(1, top * 1.25))
+        if fill:
+            ax.fill_between(times, 0, values, color=color, alpha=0.14, step="post")
+            ax.step(times, values, color=color, linewidth=1.5, where="post")
         else:
-            ax.set_ylim(0, 100)
-            ax.text(0.5, 0.5, "Данные появятся после первых проверок", color=MUTED,
-                    fontsize=10, ha="center", va="center", transform=ax.transAxes)
+            ax.plot(times, values, color=color, linewidth=1.5)
+        peak_label(ax, times, values, color, ylabel, integer)
+
+    chart_w = 0.405
+    left = 0.06
+    right = 0.535
+    row_top = 0.265
+    row_bottom = 0.080
+    chart_h = 0.135
+    times = [datetime.fromtimestamp(r["ts"]) for r in history]
+    onl = [r["peers"] for r in history]
+    cpu_values = [r.get("cpu", 0) for r in history]
+
+    axu = fig.add_axes([left, row_top, chart_w, chart_h])
+    chart(axu, "Пользователи онлайн", onl, CYAN, "чел.", integer=True, fill=True)
+    axu.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=3))
+
+    axcpu = fig.add_axes([right, row_top, chart_w, chart_h])
+    chart(axcpu, "Нагрузка CPU", cpu_values, AMBER, "%", integer=True)
+
+    if peer is not None:
+        lat = [r["peer_ms"] if r["peer_ok"] else None for r in history]
+        axlat = fig.add_axes([left, row_bottom, chart_w, chart_h])
+        chart(axlat, f"Задержка · {peer['name'].split(' / ')[0]}", lat, CYAN, "мс")
+        traffic = []
+        for i, row in enumerate(history):
+            if i == 0:
+                traffic.append(0)
+                continue
+            dt = max(1, row["ts"] - history[i - 1]["ts"])
+            delta = max(0, (row.get("rx_bytes", 0) + row.get("tx_bytes", 0)) -
+                        (history[i - 1].get("rx_bytes", 0) + history[i - 1].get("tx_bytes", 0)))
+            traffic.append(delta * 8 / dt / 1_000_000)
+        axtraffic = fig.add_axes([right, row_bottom, chart_w, chart_h])
+        chart(axtraffic, "Трафик", traffic, GREEN, "Мбит/с")
+    else:
+        axtraffic = fig.add_axes([left, row_bottom, chart_w, chart_h])
+        traffic = []
+        for i, row in enumerate(history):
+            if i == 0:
+                traffic.append(0)
+                continue
+            dt = max(1, row["ts"] - history[i - 1]["ts"])
+            delta = max(0, (row.get("rx_bytes", 0) + row.get("tx_bytes", 0)) -
+                        (history[i - 1].get("rx_bytes", 0) + history[i - 1].get("tx_bytes", 0)))
+            traffic.append(delta * 8 / dt / 1_000_000)
+        chart(axtraffic, "Трафик", traffic, GREEN, "Мбит/с")
 
     fig.text(0.06, 0.025, "Cloudflare WARP · ротация IPv6 ежедневно · алерты при простое > 5 мин",
              color=MUTED, fontsize=8.5)
@@ -510,6 +578,16 @@ def build_dashboard(cfg, me, peer, history, state):
     return path
 
 
+def report_keyboard():
+    return json.dumps({"inline_keyboard": [
+        [{"text": "📋 Подробности", "callback_data": "report_details"},
+         {"text": "🌐 WARP", "callback_data": "warp"}],
+        [{"text": "👥 Клиенты", "callback_data": "report_clients"},
+         {"text": "🔄 Обновить", "callback_data": "report"}],
+        [{"text": "⬅️ В меню", "callback_data": "menu"}],
+    ]}, ensure_ascii=False)
+
+
 def send_photo(token, chat, path, caption):
     return subprocess.run([
         "curl", "-4", "-s", "--max-time", "90", "-X", "POST",
@@ -518,6 +596,7 @@ def send_photo(token, chat, path, caption):
         "-F", f"photo=@{path}",
         "--form-string", f"caption={caption}",
         "--form-string", "parse_mode=HTML",
+        "--form-string", f"reply_markup={report_keyboard()}",
     ], capture_output=True, text=True).stdout
 
 
@@ -542,10 +621,6 @@ def server_caption(st, dot="🟢"):
         return f"🔴 <b>{st['name']}</b>: недоступен"
     text = (f"{dot} <b>{st['name']}</b>: WARP {'on' if st['warp_ok'] else 'off'}, "
             f"IPv4 <code>{st['warp4']}</code>{online_suffix(st)}")
-    if st.get("chg") or st.get("chg7") or st.get("chg_all"):
-        text += f" · 🔄 {st.get('chg', 0)}/{st.get('chg7', 0)}/{st.get('chg_all', 0)}"
-    if st.get("last_hs"):
-        text += f" · 🕒 {human_age(time.time() - st['last_hs'])}"
     return text
 
 
@@ -641,17 +716,11 @@ def main():
 
     path = build_dashboard(cfg, me, peer, history, state)
 
-    caption = f"📊 <b>VPN отчёт — {datetime.now().strftime('%d.%m.%Y')}</b>\n\n"
-    caption += server_block(me) + "\n"
+    caption = f"📊 <b>VPN · {datetime.now().strftime('%d.%m.%Y')}</b>\n\n"
+    caption += server_caption(me) + "\n"
     if peer is not None:
-        caption += "\n" + server_block(peer) + "\n"
-    tspu = tspu_status(cfg)
-    if tspu:
-        caption += "\n" + tspu + "\n"
-    caption += (
-        f"\n💾 Диск: {me['disk']}% · Amnezia: {'ok' if 'amnezia' in me['amnezia'] else 'нет'}\n"
-        f"<i>👥 онлайн Amnezia · 🔄 смены IPv4: 24ч / 7д / всё · 🕒 последнее рукопожатие</i>"
-    )
+        caption += "\n" + server_caption(peer, "🟢" if peer["online"] else "🔴") + "\n"
+    caption += "\n<i>Подробности доступны по кнопкам ниже.</i>"
 
     if dry:
         print(caption)

@@ -57,7 +57,7 @@
 |---|---|
 | UDP-ответы AWG-транспорта (`--sport 44059`) | `mangle PREROUTING -i amn0` |
 | Ответы на DNAT (Caddy 80/443, AWG) | `mangle PREROUTING --ctstate DNAT` |
-| SSH-ответы (`--sport 22`) | `mangle OUTPUT` |
+| SSH-ответы (`--sport 22/4022`) | `mangle OUTPUT` |
 | Caddy (`--sport 80/443`, UDP 443) | `mangle OUTPUT` |
 | ICMP echo-reply | `mangle OUTPUT` |
 
@@ -86,6 +86,7 @@ ip route get 1.1.1.1                # dev CloudflareWARP table 65743
 PREROUTING -i amn0 -p udp --sport $AWG_PORT        MARK 0x100cf
 PREROUTING -m conntrack --ctstate DNAT             MARK 0x100cf
 OUTPUT -p tcp --sport 22                            MARK 0x100cf
+OUTPUT -p tcp --sport 4022                          MARK 0x100cf
 OUTPUT -p tcp --sport 80                            MARK 0x100cf
 OUTPUT -p tcp --sport 443                           MARK 0x100cf
 OUTPUT -p udp --sport 443                           MARK 0x100cf
@@ -116,7 +117,9 @@ WARP создаёт таблицу `inet cloudflare-warp` с `policy drop` на 
 
 ```
 nft insert rule inet cloudflare-warp input  tcp dport 22 accept
+nft insert rule inet cloudflare-warp input  tcp dport 4022 accept
 nft insert rule inet cloudflare-warp output tcp sport 22 accept
+nft insert rule inet cloudflare-warp output tcp sport 4022 accept
 nft insert rule inet cloudflare-warp output ip protocol icmp accept
 ```
 
@@ -156,7 +159,7 @@ FORWARD -i br-+ -o <uplink>                            DROP
 
 | Файл | Содержимое |
 |---|---|
-| `history.csv` | `ts,peer_ok,peer_ms,warp_ok,awg_ok,disk,peers,total,warp4` |
+| `history.csv` | `ts,peer_ok,peer_ms,warp_ok,awg_ok,disk,peers,total,warp4,cpu,rx_bytes,tx_bytes` |
 | `ipv4.log` | `epoch ISO8601 ipv4` при каждой смене |
 | `last_warp4` | последний известный IPv4 |
 | `state.env` | счётчики и флаги алертов, `LAST_HS`, `LAST_HS_PEER` |

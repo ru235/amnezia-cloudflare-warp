@@ -78,6 +78,8 @@ echo "W4=$(curl -4 -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | aw
 echo "W6=$(curl -6 -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}')"
 echo "AWG=$(docker ps --format '{{.Names}}' | grep '^amnezia-awg' | tr '\n' ' ')"
 echo "DISK=$(df --output=pcent / | tail -1 | tr -dc '0-9')"
+echo "CPU=$(awk -v l=\"$(awk '{print \$1}' /proc/loadavg)\" -v n=\"$(nproc)\" 'BEGIN { if (n<1) n=1; p=(l/n)*100; if (p>100) p=100; printf \"%d\", p }')"
+echo "NET=$(awk '$1 != \"lo:\" {gsub(\":\", \"\", \$1); rx += \$2; tx += \$10} END {printf \"%d %d\", rx+0, tx+0}' /proc/net/dev)"
 echo "UP=$(cut -d' ' -f1 /proc/uptime)"
 C=$(docker ps --format '{{.Names}}' | grep '^amnezia-awg' | head -1)
 D=$(docker exec "$C" awg show all dump 2>/dev/null)
@@ -198,6 +200,35 @@ def ipv4_changes():
     except FileNotFoundError:
         pass
     return counts
+
+
+def system_metrics():
+    cpu = sh("awk -v l=\"$(awk '{print $1}' /proc/loadavg)\" -v n=\"$(nproc)\" "
+             "'BEGIN { if (n<1) n=1; p=(l/n)*100; if (p>100) p=100; printf \"%d\", p }'") or "0"
+    net = sh("awk '$1 != \"lo:\" {gsub(\":\", \"\", $1); rx += $2; tx += $10} "
+             "END {printf \"%d %d\", rx+0, tx+0}' /proc/net/dev")
+    try:
+        cpu = int(cpu)
+    except ValueError:
+        cpu = 0
+    try:
+        rx, tx = (int(x) for x in net.split())
+    except (ValueError, TypeError):
+        rx, tx = 0, 0
+    return cpu, rx, tx
+
+
+def format_bytes(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    units = ("Б", "КБ", "МБ", "ГБ", "ТБ")
+    idx = 0
+    while value >= 1024 and idx < len(units) - 1:
+        value /= 1024
+        idx += 1
+    return f"{value:.0f} {units[idx]}" if idx == 0 else f"{value:.1f} {units[idx]}"
 
 
 def tspu_cached_read():
@@ -364,6 +395,7 @@ def local_status(name, ip):
         uptime = "0"
     peers, peers_total, last_hs, last_peer = awg_peers()
     chg = ipv4_changes()
+    cpu, rx_bytes, tx_bytes = system_metrics()
     return {
         "name": name, "ip": ip, "online": True, "ssh": True,
         "warp_ok": warp_ok,
@@ -379,6 +411,9 @@ def local_status(name, ip):
         "chg": chg["day"],
         "chg7": chg["week"],
         "chg_all": chg["all"],
+        "cpu": cpu,
+        "rx_bytes": rx_bytes,
+        "tx_bytes": tx_bytes,
     }
 
 
@@ -389,6 +424,7 @@ def peer_status(name, ip):
         "amnezia": "—", "disk": 0, "uptime": "—",
         "peers": 0, "total": 0, "last_hs": 0, "last_peer": "-",
         "chg": 0, "chg7": 0, "chg_all": 0,
+        "cpu": 0, "rx_bytes": 0, "tx_bytes": 0,
     }
     if not tcp_ok(ip):
         return data
@@ -415,6 +451,12 @@ def peer_status(name, ip):
             data["amnezia"] = v or "не запущена"
         elif k == "DISK":
             data["disk"] = int(v or 0)
+        elif k == "CPU":
+            data["cpu"] = int(v or 0)
+        elif k == "NET":
+            parts = v.split()
+            if len(parts) == 2:
+                data["rx_bytes"], data["tx_bytes"] = (int(x or 0) for x in parts)
         elif k == "UP":
             data["uptime"] = human_uptime(v or 0)
         elif k == "ONL":
@@ -646,6 +688,35 @@ def back_kb():
     return {"inline_keyboard": [[{"text": "⬅️ В меню", "callback_data": "menu"}]]}
 
 
+def server_kb(server):
+    sid = server["id"]
+    return {"inline_keyboard": [
+        [{"text": "🌐 WARP", "callback_data": f"srv:{sid}:warp"},
+         {"text": "👥 Клиенты", "callback_data": f"srv:{sid}:clients"}],
+        [{"text": "🖥 Система", "callback_data": f"srv:{sid}:system"},
+         {"text": "🛡 ТСПУ", "callback_data": "tspu"}],
+        [{"text": "⬅️ В меню", "callback_data": "menu"}],
+    ]}
+
+
+def report_kb():
+    return {"inline_keyboard": [
+        [{"text": "📋 Подробности", "callback_data": "report_details"},
+         {"text": "🌐 WARP", "callback_data": "warp"}],
+        [{"text": "👥 Клиенты", "callback_data": "report_clients"},
+         {"text": "🔄 Обновить", "callback_data": "report"}],
+        [{"text": "⬅️ В меню", "callback_data": "menu"}],
+    ]}
+
+
+def status_mark(st):
+    if not st["online"]:
+        return "🔴"
+    if not st.get("ssh", True) or not st.get("warp_ok"):
+        return "🟡"
+    return "🟢"
+
+
 def online_str(st):
     if not st.get("ssh", True) or not st.get("total"):
         return "—"
@@ -670,13 +741,12 @@ def summary(s):
     st = get_server(s)
     star = " ⭐" if is_primary(s) else ""
     if not st["online"]:
-        return f"🔴 <b>{s['name']}{star}</b> · <code>{s['ip']}</code>\nSSH: нет ответа"
+        return f"🔴 <b>{s['name']}{star}</b> · недоступен"
     if not st.get("ssh", True):
-        return f"🟡 <b>{s['name']}{star}</b> · <code>{s['ip']}</code>\nонлайн · метрики по SSH недоступны"
-    warp = "on" if st["warp_ok"] else "off"
+        return f"🟡 <b>{s['name']}{star}</b> · онлайн, детали недоступны"
     people = f" · 👥 {st['peers']}/{st['total']}" if st.get("total") else ""
-    return (f"🟢 <b>{s['name']}{star}</b> · <code>{s['ip']}</code>\n"
-            f"WARP {warp} · IPv4 <code>{st['warp4']}</code>{people}")
+    warp = "WARP OK" if st["warp_ok"] else "WARP нет"
+    return f"{status_mark(st)} <b>{s['name']}{star}</b> · {warp}{people}"
 
 
 def primary_name():
@@ -684,11 +754,10 @@ def primary_name():
 
 
 def status_text():
-    now = datetime.now().strftime("%d.%m %H:%M UTC")
-    parts = [f"🛰 <b>Статус серверов</b>\n<i>{now}</i>\n⭐ Основной сервер: <b>{primary_name()}</b>"]
+    parts = [f"🛰 <b>Серверы</b>\n⭐ Основной: <b>{primary_name()}</b>"]
     for s in SERVERS:
         parts.append(summary(s))
-    parts.append("\n<i>Проверка: каждую минуту</i>")
+    parts.append("\n<i>Нажмите на сервер, чтобы открыть детали.</i>")
     return "\n\n".join(parts)
 
 
@@ -708,21 +777,62 @@ def detail_text(s):
     tspu_line = f"\n\n🛡 <b>ТСПУ:</b> {tspu}" if tspu else ""
     star = " ⭐" if is_primary(s) else ""
     return (
-        f"🖥 <b>{s['name']}{star}</b>  <code>{s['ip']}</code>\n\n"
-        f"<b>Сеть</b>\n"
-        f"  WARP: <b>{'Connected' if st['warp_ok'] else 'Disconnected'}</b>\n"
-        f"  IPv4: <code>{st['warp4']}</code>\n"
-        f"  IPv6: <code>{st['warp6']}</code>\n\n"
-        f"<b>Amnezia</b>\n"
-        f"  Контейнер: <b>{st['amnezia']}</b>\n"
-        f"  👥 Онлайн: <b>{online_str(st)}</b>\n"
-        f"  🕒 Последний клиент: <b>{activity_str(st)}</b>\n"
-        f"  🔄 Смены IPv4: <b>{st.get('chg', 0)}</b> / <b>{st.get('chg7', 0)}</b> / <b>{st.get('chg_all', 0)}</b> (24ч / 7д / всё)\n\n"
-        f"<b>Система</b>\n"
-        f"  Диск: <b>{st['disk']}%</b> · Uptime: {st['uptime']}"
+        f"🖥 <b>{s['name']}{star}</b>\n"
+        f"<code>{s['ip']}</code>\n\n"
+        f"{status_mark(st)} WARP: <b>{'подключён' if st['warp_ok'] else 'не подключён'}</b>\n"
+        f"👥 Клиенты: <b>{online_str(st)}</b>\n"
+        f"🕒 Последняя активность: <b>{activity_str(st)}</b>\n"
+        f"💾 Диск: <b>{st['disk']}%</b> · uptime {st['uptime']}"
         f"{tspu_line}\n\n"
-        f"<i>Ротация IPv6: {s['rotate']}</i>"
+        f"<i>Ротация IPv6: {s['rotate']}</i>\n"
+        f"<i>Выберите раздел ниже.</i>"
     )
+
+
+def server_section(s, section):
+    st = get_server(s)
+    if section == "warp":
+        return (f"🌐 <b>WARP · {s['name']}</b>\n\n"
+                f"{status_mark(st)} {'подключён' if st['warp_ok'] else 'не подключён'}\n"
+                f"IPv4: <code>{st['warp4']}</code>\n"
+                f"IPv6: <code>{st['warp6']}</code>\n"
+                f"Смены IPv4: <b>{st.get('chg', 0)}</b> за 24ч · "
+                f"<b>{st.get('chg7', 0)}</b> за 7д · <b>{st.get('chg_all', 0)}</b> всего")
+    if section == "clients":
+        return (f"👥 <b>Клиенты · {s['name']}</b>\n\n"
+                f"Сейчас онлайн: <b>{online_str(st)}</b>\n"
+                f"Последняя активность: <b>{activity_str(st)}</b>\n"
+                f"Контейнер: <b>{st['amnezia']}</b>")
+    return (f"🖥 <b>Система · {s['name']}</b>\n\n"
+            f"CPU: <b>{st.get('cpu', 0)}%</b>\n"
+            f"Трафик: <b>↓ {format_bytes(st.get('rx_bytes', 0))}</b> · "
+            f"<b>↑ {format_bytes(st.get('tx_bytes', 0))}</b>\n"
+            f"Диск: <b>{st['disk']}%</b>\n"
+            f"Uptime: <b>{st['uptime']}</b>\n"
+            f"IP сервера: <code>{s['ip']}</code>")
+
+
+def report_details_text():
+    lines = ["📋 <b>Подробности отчёта</b>"]
+    for s in SERVERS:
+        st = get_server(s)
+        lines.append(
+            f"\n<b>{s['name']}</b> · {status_mark(st)}\n"
+            f"WARP: {'OK' if st['warp_ok'] else 'нет'} · "
+            f"IPv4: <code>{st['warp4']}</code>\n"
+            f"IPv6: <code>{st['warp6']}</code>\n"
+            f"клиенты: {online_str(st)} · CPU: {st.get('cpu', 0)}% · "
+            f"диск: {st['disk']}%"
+        )
+    return "\n".join(lines)
+
+
+def report_clients_text():
+    lines = ["👥 <b>Клиенты онлайн</b>"]
+    for s in SERVERS:
+        st = get_server(s)
+        lines.append(f"{status_mark(st)} <b>{s['name']}</b>: {online_str(st)}")
+    return "\n".join(lines)
 
 
 def warp_text():
@@ -790,7 +900,7 @@ def handle_message(msg):
         send(status_text(), main_kb())
     elif cmd.startswith("/") and cmd[1:] in [s["id"] for s in SERVERS]:
         s = next(s for s in SERVERS if s["id"] == cmd[1:])
-        send(detail_text(s), back_kb())
+        send(detail_text(s), server_kb(s))
     elif cmd == "/warp":
         send(warp_text(), back_kb())
     elif cmd == "/ping":
@@ -813,7 +923,8 @@ def handle_message(msg):
     elif cmd == "/report":
         send("📊 Готовлю отчёт…")
         ok, err = run_report()
-        send("✅ Отчёт отправлен." if ok else f"❌ Ошибка отчёта:\n<code>{err}</code>", main_kb())
+        if not ok:
+            send(f"❌ Ошибка отчёта:\n<code>{err}</code>", main_kb())
     else:
         send("Неизвестная команда. Вот меню:", main_kb())
 
@@ -824,15 +935,24 @@ def handle_callback(cb):
         return
     mid = msg.get("message_id")
     data = cb.get("data", "")
+    photo_message = bool(msg.get("photo"))
     api("answerCallbackQuery", callback_query_id=cb.get("id"))
 
     if data in ("status", "refresh"):
         edit(mid, status_text(), main_kb())
     elif data in [s["id"] for s in SERVERS]:
         s = next(s for s in SERVERS if s["id"] == data)
-        edit(mid, detail_text(s), back_kb())
+        edit(mid, detail_text(s), server_kb(s))
+    elif data.startswith("srv:"):
+        _, sid, section = data.split(":", 2)
+        s = next((item for item in SERVERS if item["id"] == sid), None)
+        if s:
+            edit(mid, server_section(s, section), server_kb(s))
     elif data == "warp":
-        edit(mid, warp_text(), back_kb())
+        if photo_message:
+            send(warp_text(), back_kb())
+        else:
+            edit(mid, warp_text(), back_kb())
     elif data == "ping":
         edit(mid, ping_text(), back_kb())
     elif data == "tspu":
@@ -841,7 +961,12 @@ def handle_callback(cb):
     elif data == "report":
         send("📊 Готовлю отчёт…")
         ok, err = run_report()
-        send("✅ Отчёт отправлен." if ok else f"❌ Ошибка отчёта:\n<code>{err}</code>", main_kb())
+        if not ok:
+            send(f"❌ Ошибка отчёта:\n<code>{err}</code>", main_kb())
+    elif data == "report_details":
+        send(report_details_text(), report_kb())
+    elif data == "report_clients":
+        send(report_clients_text(), report_kb())
     elif data == "switch":
         edit(mid, "🔄 Переключаю основной сервер…")
         refresh_role()
@@ -854,7 +979,11 @@ def handle_callback(cb):
         if was_active and res.startswith("✅"):
             retire_after_switch()
     elif data == "menu":
-        edit(mid, f"🛰 <b>VPN Control</b>\nОсновной сервер: <b>{primary_name()}</b> ⭐\nВыберите действие:", main_kb())
+        menu_text = f"🛰 <b>VPN Control</b>\nОсновной сервер: <b>{primary_name()}</b> ⭐\nВыберите действие:"
+        if photo_message:
+            send(menu_text, main_kb())
+        else:
+            edit(mid, menu_text, main_kb())
 
 
 def should_notify_start():
